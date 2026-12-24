@@ -15,6 +15,7 @@ import { clickForSubs, noSubs, subsMarks, subsRequest, type SubsDraft } from "..
 import type { MyTeam, Player, Subs } from "../../lib/types.gen.ts";
 import { useApi } from "../../lib/useApi.ts";
 import { usePlan, useWhatIf } from "../../lib/useWhatIf.ts";
+import { priceTenths } from "../../lib/made.ts";
 import { maxReplacementPrice, movesFromParam, pendingSlot, requestFor, setIn, toggleOut, type DraftMove } from "../../lib/whatif.ts";
 
 function intParam(v: string | null, min: number, max: number): number | null {
@@ -125,7 +126,7 @@ function Builder() {
         The rules and the points are checked here, and nothing is sent to FPL.
       </p>
 
-      <EnteredTransfers />
+      <EnteredTransfers source={team.data?.source} />
       <Async state={team}>
         {(t) => (
           <>
@@ -231,7 +232,11 @@ function Builder() {
                         onClick={() => {
                           recordMade(
                             t.gameweek,
-                            moves.map((m) => ({ out: m.out, in: m.in as number, outName: byId.get(m.out)?.name ?? `player ${m.out}`, inName: byId.get(m.in as number)?.name ?? `player ${m.in}` })),
+                            moves.map((m) => {
+                              const bought = byId.get(m.in as number);
+                              // The price paid now, so a later price change does not move the bank.
+                              return { out: m.out, in: m.in as number, outName: byId.get(m.out)?.name ?? `player ${m.out}`, inName: bought?.name ?? `player ${m.in}`, paid: priceTenths(bought?.price) };
+                            }),
                           );
                           setMoves([]);
                           setEditing(null);

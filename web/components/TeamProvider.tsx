@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getJSON, postJSON } from "../lib/api.ts";
 import { headersFor, loadIdentity, noIdentity, saveIdentity, type Identity } from "../lib/identity.ts";
-import { addMade, currentMade, loadMade, madeHeader, saveMade, type MadeRecord, type MadeTransfer } from "../lib/made.ts";
+import { currentMade, loadMade, madeHeader, saveMade, withRecord, type MadeStore, type MadeTransfer } from "../lib/made.ts";
 import type { Status, UserSettings, UserSettingsRequest } from "../lib/types.gen.ts";
 
 interface TeamState {
@@ -28,11 +28,13 @@ interface TeamState {
   closeModal: () => void;
   /**
    * Transfers the manager says they made since the last deadline (FPL keeps them private until
-   * the next one). Sent with every request while the squad is not live, so every page uses them.
+   * the next one), in the order made. Sent with every request, so every page uses them; the
+   * server ignores them for a squad it reads live.
    */
   made: MadeTransfer[];
   recordMade: (gameweek: number, moves: MadeTransfer[]) => void;
-  removeMade: (out: number) => void;
+  /** Takes back the last one: a later transfer can depend on an earlier one, so only the last goes. */
+  undoMade: () => void;
   clearMade: () => void;
 }
 
@@ -43,22 +45,22 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [ready, setReady] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [madeRec, setMadeRec] = useState<MadeRecord | null>(null);
+  const [madeStore, setMadeStore] = useState<MadeStore>({});
   const [gameweek, setGameweek] = useState<number | null>(null);
 
   // The entered transfers, and the gameweek being picked for: once its deadline passes, FPL's
   // public squad shows them itself, so the ones entered for it are dropped.
   useEffect(() => {
-    setMadeRec(loadMade());
+    setMadeStore(loadMade());
     const ctl = new AbortController();
     getJSON<Status>("/api/status", ctl.signal)
       .then((s) => setGameweek(s.gameweek))
       .catch(() => {});
     return () => ctl.abort();
   }, []);
-  const updateMade = useCallback((rec: MadeRecord | null) => {
-    setMadeRec(rec);
-    saveMade(rec);
+  const updateMade = useCallback((store: MadeStore) => {
+    setMadeStore(store);
+    saveMade(store);
   }, []);
 
   const apply = useCallback((s: UserSettings) => {
@@ -119,28 +121,31 @@ export function TeamProvider({ children }: { children: ReactNode }) {
   const closeModal = useCallback(() => setModalOpen(false), []);
 
   const live = settings !== null ? settings.token.saved && !settings.token.expired : identity.token !== "";
-  const made = useMemo(() => currentMade(madeRec, identity.teamId, gameweek), [madeRec, identity.teamId, gameweek]);
+  const made = useMemo(() => currentMade(madeStore, identity.teamId, gameweek), [madeStore, identity.teamId, gameweek]);
   const recordMade = useCallback(
     (gw: number, moves: MadeTransfer[]) => {
       if (identity.teamId === null) return;
-      updateMade({ teamId: identity.teamId, gameweek: gw, moves: addMade(currentMade(madeRec, identity.teamId, gw), moves) });
+      updateMade(withRecord(madeStore, identity.teamId, { gameweek: gw, moves: [...currentMade(madeStore, identity.teamId, gw), ...moves] }));
     },
-    [identity.teamId, madeRec, updateMade],
+    [identity.teamId, madeStore, updateMade],
   );
-  const removeMade = useCallback(
-    (out: number) => {
-      if (madeRec !== null) updateMade({ ...madeRec, moves: madeRec.moves.filter((m) => m.out !== out) });
-    },
-    [madeRec, updateMade],
-  );
-  const clearMade = useCallback(() => updateMade(null), [updateMade]);
+  const undoMade = useCallback(() => {
+    if (identity.teamId === null || made.length === 0) return;
+    const rec = madeStore[String(identity.teamId)];
+    if (rec !== undefined) updateMade(withRecord(madeStore, identity.teamId, { ...rec, moves: made.slice(0, -1) }));
+  }, [identity.teamId, made, madeStore, updateMade]);
+  const clearMade = useCallback(() => {
+    if (identity.teamId !== null) updateMade(withRecord(madeStore, identity.teamId, null));
+  }, [identity.teamId, madeStore, updateMade]);
   const headers = useMemo(() => {
     // With server settings the API looks the team and token up itself; only the entered
-    // transfers are sent. A live squad already has them, so they are not sent with one.
+    // transfers are sent. They are sent even when the squad should be live: whether it is
+    // depends on FPL accepting the token, which only the server finds out, and it ignores them
+    // for a squad it does read live.
     const h: Record<string, string> = settings !== null ? {} : headersFor(identity);
-    if (made.length > 0 && !live) h["X-Gaffer-Made"] = madeHeader(made);
+    if (made.length > 0) h["X-Gaffer-Made"] = madeHeader(made);
     return h;
-  }, [settings, identity, made, live]);
+  }, [settings, identity, made]);
   const value = useMemo<TeamState>(
     () => ({
       identity,
@@ -156,10 +161,10 @@ export function TeamProvider({ children }: { children: ReactNode }) {
       closeModal,
       made,
       recordMade,
-      removeMade,
+      undoMade,
       clearMade,
     }),
-    [identity, ready, headers, settings, live, setIdentity, saveSettings, clear, modalOpen, openModal, closeModal, made, recordMade, removeMade, clearMade],
+    [identity, ready, headers, settings, live, setIdentity, saveSettings, clear, modalOpen, openModal, closeModal, made, recordMade, undoMade, clearMade],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -295,62 +295,88 @@ func (s *Service) loadSquad(ctx context.Context, base *baseSnap, teamID int, tok
 		return nil, err
 	}
 	snap.team, snap.fin = public, fin
-	pending, applied := pendingTransfers(public.Squad.Players, made)
-	if len(pending) == 0 {
-		snap.notes = append(snap.notes, fmt.Sprintf(
-			"This squad is as of the GW%d deadline: FPL keeps transfers made since then private until the next deadline, so they are not reflected. Add your login token (Live squad), or enter the transfers you have made, to include them.",
-			public.Event))
-		if applied > 0 {
-			snap.notes = append(snap.notes, "The transfers you entered are already in FPL's squad, so they are not applied again.")
-		}
+	if len(made) == 0 {
+		snap.notes = append(snap.notes, privateTransfersNote(public.Event))
 		return snap, nil
 	}
-	if err := s.applyMade(snap, base, pending); err != nil {
-		return nil, err
-	}
+	s.applyMade(snap, base, made)
 	return snap, nil
 }
 
-// pendingTransfers drops the entered transfers that FPL's public squad already shows (after
-// the deadline they were made for): the one sold is gone from it and the one bought is in it.
-// It returns the rest and how many it dropped.
-func pendingTransfers(squad []fpl.Player, made []myteam.SwapSpec) ([]myteam.SwapSpec, int) {
-	owned := make(map[string]bool, len(squad))
-	for _, p := range squad {
-		owned[strconv.Itoa(p.ID)] = true
-	}
-	var pending []myteam.SwapSpec
-	for _, m := range made {
-		if !owned[m.Out] && owned[m.In] {
-			continue
-		}
-		pending = append(pending, m)
-	}
-	return pending, len(made) - len(pending)
+func privateTransfersNote(event int) string {
+	return fmt.Sprintf("This squad is as of the GW%d deadline: FPL keeps transfers made since then private until the next deadline, so they are not reflected. Add your login token (Live squad), or enter the transfers you have made, to include them.", event)
 }
 
-// applyMade applies transfers the manager entered to a public squad, with FPL's rules checked
-// in Go: the player sold must be theirs, the squad must keep its shape and the three-per-club
-// limit, and the bank cannot go below zero. A transfer that breaks a rule is refused with the
-// reason, rather than shown as a squad FPL would never have allowed.
-func (s *Service) applyMade(snap *squadSnap, base *baseSnap, made []myteam.SwapSpec) error {
-	changes, err := myteam.ResolveSwaps(snap.team.Squad.Players, base.players, made)
-	if err != nil {
-		return badInput("The transfers you entered do not fit your squad: %v. Remove them on the What if page and enter them again.", err)
+// applyMade applies transfers the manager entered to a public squad, one at a time in the
+// order they were made, the way FPL did: each counts against the free transfers (so a chain,
+// A for B then B for C, is two transfers, and buying A back is too, at today's price), and each
+// is checked in Go: the player sold must be in the squad at that point, and the squad must keep
+// its positions and the three-per-club limit.
+//
+// An entry that does not fit is skipped with a note, never refused: the header goes with every
+// request, so a refusal would break every page until the manager noticed. That covers one FPL's
+// squad already shows (after the deadline it was made for), one whose player sold is not in the
+// squad, and one that breaks a rule. A bank below zero is reported, not refused either: the
+// transfers were valid when made, and prices since may have moved.
+func (s *Service) applyMade(snap *squadSnap, base *baseSnap, made []myteam.SwapSpec) {
+	team, fin := snap.team, snap.fin
+	var changes []myteam.Change
+	var shown, unmatched, broken []string
+	for _, m := range made {
+		if !owns(team.Squad.Players, m.Out) {
+			if owns(team.Squad.Players, m.In) {
+				shown = append(shown, m.Out+">"+m.In)
+			} else {
+				unmatched = append(unmatched, m.Out+">"+m.In)
+			}
+			continue
+		}
+		c, err := myteam.ResolveSwaps(team.Squad.Players, base.players, []myteam.SwapSpec{m})
+		if err != nil {
+			broken = append(broken, err.Error())
+			continue
+		}
+		next, err := myteam.Apply(team, c)
+		if err != nil {
+			broken = append(broken, myteam.DescribeChanges(c))
+			continue
+		}
+		team, fin = next, myteam.ApplyFinances(fin, c)
+		changes = append(changes, c...)
 	}
-	team, err := myteam.Apply(snap.team, changes)
-	if err != nil {
-		return badInput("The transfers you entered do not fit your squad: %v. Remove them on the What if page and enter them again.", err)
+
+	if len(changes) == 0 {
+		snap.notes = append(snap.notes, privateTransfersNote(team.Event))
+	} else {
+		snap.team, snap.fin, snap.made = team, fin, changes
+		snap.notes = append(snap.notes, fmt.Sprintf(
+			"This is your squad as of the GW%d deadline plus the %d transfer%s you entered (%s). FPL keeps transfers private until the next deadline, so these are your word, not FPL's: they are checked against FPL's rules, not against your account.",
+			team.Event, len(changes), plural(len(changes), "", "s"), myteam.DescribeChanges(changes)))
+		if fin.Bank < 0 {
+			snap.notes = append(snap.notes, fmt.Sprintf(
+				"With the transfers you entered, the bank comes out %s below zero: prices have moved since you made them, or a price paid is missing. Your real bank on FPL is what counts.",
+				formatMoney(-fin.Bank)))
+		}
 	}
-	fin := myteam.ApplyFinances(snap.fin, changes)
-	if fin.Bank < 0 {
-		return badInput("The transfers you entered would leave you %s over budget, which FPL does not allow: remove them on the What if page and enter them again.", formatMoney(-fin.Bank))
+	if len(shown) > 0 {
+		snap.notes = append(snap.notes, fmt.Sprintf("%d of the transfers you entered %s already in FPL's squad, so %s not applied again.", len(shown), plural(len(shown), "is", "are"), plural(len(shown), "it is", "they are")))
 	}
-	snap.team, snap.fin, snap.made = team, fin, changes
-	snap.notes = append(snap.notes, fmt.Sprintf(
-		"This is your squad as of the GW%d deadline plus the %d transfer%s you entered (%s). FPL keeps transfers private until the next deadline, so these are your word, not FPL's: they are checked against FPL's rules, not against your account.",
-		team.Event, len(changes), plural(len(changes), "", "s"), myteam.DescribeChanges(changes)))
-	return nil
+	if len(unmatched) > 0 {
+		snap.notes = append(snap.notes, fmt.Sprintf("%d of the transfers you entered %s skipped: the player sold is not in your squad. Undo them on the What if page.", len(unmatched), plural(len(unmatched), "was", "were")))
+	}
+	if len(broken) > 0 {
+		snap.notes = append(snap.notes, fmt.Sprintf("Some transfers you entered were skipped because they break FPL's squad rules (%s). Undo them on the What if page.", strings.Join(broken, "; ")))
+	}
+}
+
+// owns says whether a squad holds the player with this id (written as entered, "201").
+func owns(squad []fpl.Player, id string) bool {
+	for _, p := range squad {
+		if strconv.Itoa(p.ID) == id {
+			return true
+		}
+	}
+	return false
 }
 
 // tryLive reads the live squad if there is a token. It never fails: it returns nil and a

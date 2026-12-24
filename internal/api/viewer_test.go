@@ -28,6 +28,7 @@ func TestViewerHeadersReachTheService(t *testing.T) {
 		{"a token pasted with Bearer", map[string]string{"X-Gaffer-Token": "Bearer " + jwt}, service.Viewer{Token: "Bearer " + jwt}},
 		{"lower-case bearer and stray spaces", map[string]string{"X-Gaffer-Token": "  bearer   " + jwt + " "}, service.Viewer{Token: "Bearer " + jwt}},
 		{"entered transfers", map[string]string{"X-Gaffer-Made": "101>201, 113>206"}, service.Viewer{Made: []myteam.SwapSpec{{Out: "101", In: "201"}, {Out: "113", In: "206"}}}},
+		{"entered transfers with the price paid", map[string]string{"X-Gaffer-Made": "101>201@45"}, service.Viewer{Made: []myteam.SwapSpec{{Out: "101", In: "201", Paid: 45}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -54,6 +55,7 @@ func TestMalformedViewerHeadersAre400AndNeverEchoTheToken(t *testing.T) {
 		{"X-Gaffer-Made": "Haaland>Isak"},                 // names: only ids are accepted
 		{"X-Gaffer-Made": "101-201"},                      // not sold>bought
 		{"X-Gaffer-Made": "0>201"},                        // not a player id
+		{"X-Gaffer-Made": "101>201@cheap"},                // a price that is not tenths of £m
 		{"X-Gaffer-Made": strings.Repeat("101>201,", 16)}, // more than a squad
 	}
 	for _, h := range bad {

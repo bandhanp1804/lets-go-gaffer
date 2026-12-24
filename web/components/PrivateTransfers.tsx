@@ -53,28 +53,35 @@ export function PrivateTransfersNote({ source, gameweek, onWhatIf = false }: { s
   );
 }
 
-/** The transfers entered for this gameweek, each removable. Shown even when the squad fails to
- * load, because a wrong entry is the usual reason it fails. */
-export function EnteredTransfers() {
-  const { made, removeMade, clearMade, live } = useTeam();
+/**
+ * The transfers entered for this gameweek, in the order made, with the last one undoable (a
+ * later one can depend on an earlier one). Shown even when the squad fails to load. source is
+ * the API's answer for the squad, when known: a live squad does not use them.
+ */
+export function EnteredTransfers({ source }: { source?: string }) {
+  const { made, undoMade, clearMade } = useTeam();
   if (made.length === 0) return null;
   return (
     <div className="panel">
       <h3>Transfers you’ve made</h3>
-      {live ? <p className="muted small">Not used now: your live squad from FPL already includes every transfer.</p> : null}
-      <ul className="plan">
-        {made.map((m) => (
-          <li key={m.out}>
+      {source === "live" ? <p className="muted small">Not used now: your squad is read live from FPL, which already includes every transfer.</p> : null}
+      <ol className="plan">
+        {made.map((m, i) => (
+          <li key={`${i}-${m.out}-${m.in}`}>
             <span className="out">{m.outName}</span>
             <span className="arrow"> → </span>
             <span className="in">{m.inName}</span>
-            <button type="button" className="link" onClick={() => removeMade(m.out)}>
-              remove
-            </button>
+            {i === made.length - 1 ? (
+              <button type="button" className="link" onClick={undoMade}>
+                undo
+              </button>
+            ) : null}
           </li>
         ))}
-      </ul>
-      <p className="muted small">Every page uses your squad with these until the deadline, when FPL shows them itself and they are dropped.</p>
+      </ol>
+      <p className="muted small">
+        Each counts as a transfer, as on FPL. Every page uses your squad with these until the deadline, when FPL shows them itself and they are dropped.
+      </p>
       <button type="button" onClick={clearMade}>
         Clear all
       </button>
