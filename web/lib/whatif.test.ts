@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { maxReplacementPrice, movesFromParam, movesToParam, parsePrice, pendingSlot, requestFor, setIn, toggleOut } from "./whatif.ts";
+import { movesFromParam, movesToParam, parsePrice, pendingSlot, pooledMaxPrice, requestFor, setIn, toggleOut } from "./whatif.ts";
 
 test("clicking a player marks him for sale, and clicking again unmarks him", () => {
   let m = toggleOut([], 101);
@@ -49,7 +49,23 @@ test("prices", () => {
   assert.equal(parsePrice("£10.0m"), 10);
   assert.equal(parsePrice("5.9"), null);
   assert.equal(parsePrice(undefined), null);
-  assert.equal(maxReplacementPrice("£5.0m", "£0.9m"), 5.9);
-  assert.equal(maxReplacementPrice("£4.3m", "£0.2m"), 4.5);
-  assert.equal(maxReplacementPrice(undefined, "£0.9m"), null);
+});
+
+test("pooledMaxPrice pools the money of every sale in the plan", () => {
+  // Rudoni (1) sells for £5.3m and Tavernier (2) for £6.6m: £11.9m together, with £0.5m banked.
+  const sells: Record<number, string> = { 1: "£5.3m", 2: "£6.6m", 3: "£4.5m" };
+  const prices: Record<number, string> = { 10: "£7.0m", 11: "£6.0m", 12: "£12.9m" };
+  const sell = (id: number) => sells[id];
+  const price = (id: number) => prices[id];
+  const cases: { name: string; moves: { out: number; in: number | null }[]; slot: number; bank?: string; want: number | null }[] = [
+    { name: "one sale: the sale plus the bank", moves: [{ out: 1, in: null }], slot: 1, want: 5.8 },
+    { name: "two sales, none chosen yet: both sales and the bank", moves: [{ out: 1, in: null }, { out: 2, in: null }], slot: 1, want: 12.4 },
+    { name: "the second slot after a £7.0m pick: what is left", moves: [{ out: 1, in: 10 }, { out: 2, in: null }], slot: 2, want: 5.4 },
+    { name: "changing a pick does not count that pick against itself", moves: [{ out: 1, in: 10 }, { out: 2, in: 11 }], slot: 1, want: 6.4 },
+    { name: "three sales", moves: [{ out: 1, in: null }, { out: 2, in: 11 }, { out: 3, in: null }], slot: 3, want: 10.9 },
+    { name: "an earlier pick that spent it all leaves nothing", moves: [{ out: 1, in: 12 }, { out: 2, in: null }], slot: 2, want: -0.5 },
+    { name: "a sale price unknown", moves: [{ out: 9, in: null }], slot: 9, want: null },
+    { name: "a bank unknown", moves: [{ out: 1, in: null }], slot: 1, bank: "n/a", want: null },
+  ];
+  for (const c of cases) assert.equal(pooledMaxPrice(c.moves, c.slot, sell, price, c.bank ?? "£0.5m"), c.want, c.name);
 });

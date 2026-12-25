@@ -14,6 +14,8 @@ interface Props {
   out: Player;
   /** The most a replacement can cost, in £m, or null for no limit. */
   maxPrice: number | null;
+  /** The plan sells more than one player, so maxPrice pools all their money. */
+  pooled?: boolean;
   /** Players already in the squad, who cannot be bought. */
   ownedIds: Set<number>;
   onPick: (p: Player) => void;
@@ -21,11 +23,14 @@ interface Props {
 }
 
 /** A shortlist of players who could replace one of yours: same position, affordable, best first. */
-export function Candidates({ out, maxPrice, ownedIds, onPick, onCancel }: Props) {
+export function Candidates({ out, maxPrice, pooled = false, ownedIds, onPick, onCancel }: Props) {
   const [text, setText] = useState("");
   const [sortBy, setSortBy] = useState("xp");
   const [anyone, setAnyone] = useState(false);
-  const data = useApi<Players>(`/api/players${query({ position: out.position, max_price: maxPrice ?? undefined, sort_by: sortBy, status: anyone ? "any" : "", limit: 100 })}`);
+  // Nothing left to spend (earlier picks used the pool) means nothing to list. The API reads a
+  // max_price of 0 as no ceiling and refuses a negative one, so it is not asked at all.
+  const spent = maxPrice !== null && maxPrice <= 0;
+  const data = useApi<Players>(spent ? null : `/api/players${query({ position: out.position, max_price: maxPrice ?? undefined, sort_by: sortBy, status: anyone ? "any" : "", limit: 100 })}`);
   const needle = text.trim().toLowerCase();
 
   return (
@@ -34,7 +39,11 @@ export function Candidates({ out, maxPrice, ownedIds, onPick, onCancel }: Props)
         <strong>Replace {out.name}</strong>
         <span className="muted">
           {out.position}, sells for {out.sell_price ?? out.price}
-          {maxPrice !== null ? `, up to £${maxPrice.toFixed(1)}m with your bank` : ""}
+          {maxPrice === null
+            ? ""
+            : pooled
+              ? `, up to £${Math.max(maxPrice, 0).toFixed(1)}m: your bank and every sale in your plan, less the players already picked`
+              : `, up to £${maxPrice.toFixed(1)}m with your bank`}
         </span>
         <button type="button" className="x" aria-label="Cancel" onClick={onCancel}>
           ×
@@ -58,6 +67,9 @@ export function Candidates({ out, maxPrice, ownedIds, onPick, onCancel }: Props)
           <input type="checkbox" checked={anyone} onChange={(e) => setAnyone(e.target.checked)} /> Include injured
         </label>
       </div>
+      {spent ? (
+        <p className="muted">Nothing is left in the budget for this one: the players already picked use it all. Change an earlier pick to free some up.</p>
+      ) : (
       <Async state={data}>
         {(page) => {
           const rows = page.players.filter((p) => !ownedIds.has(p.id) && (needle === "" || p.name.toLowerCase().includes(needle) || p.team.toLowerCase().includes(needle)));
@@ -103,6 +115,7 @@ export function Candidates({ out, maxPrice, ownedIds, onPick, onCancel }: Props)
           );
         }}
       </Async>
+      )}
     </div>
   );
 }
