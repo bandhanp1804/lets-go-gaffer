@@ -16,7 +16,7 @@ import type { MyTeam, Player, Subs } from "../../lib/types.gen.ts";
 import { useApi } from "../../lib/useApi.ts";
 import { usePlan, useWhatIf } from "../../lib/useWhatIf.ts";
 import { priceTenths } from "../../lib/made.ts";
-import { maxReplacementPrice, movesFromParam, pendingSlot, requestFor, setIn, toggleOut, type DraftMove } from "../../lib/whatif.ts";
+import { movesFromParam, pendingSlot, pooledMaxPrice, requestFor, setIn, toggleOut, type DraftMove } from "../../lib/whatif.ts";
 
 function intParam(v: string | null, min: number, max: number): number | null {
   if (v === null || !/^\d{1,2}$/.test(v)) return null;
@@ -198,7 +198,8 @@ function Builder() {
                 <Candidates
                   key={slotPlayer.id}
                   out={slotPlayer}
-                  maxPrice={maxReplacementPrice(slotPlayer.sell_price, t.bank)}
+                  maxPrice={pooledMaxPrice(moves, slotPlayer.id, (id) => byId.get(id)?.sell_price, (id) => byId.get(id)?.price, t.bank)}
+                  pooled={moves.length > 1}
                   ownedIds={new Set([...squad.map((p) => p.id), ...moves.flatMap((m) => (m.in !== null && m.out !== slot ? [m.in] : []))])}
                   onPick={(p) => {
                     setBought(new Map(bought).set(p.id, p));

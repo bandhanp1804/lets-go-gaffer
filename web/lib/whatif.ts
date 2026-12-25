@@ -57,13 +57,32 @@ export function parsePrice(text: string | undefined): number | null {
   return m ? Number(m[1]) : null;
 }
 
+
 /**
- * The most a replacement can cost: what the sale brings in plus the bank. It is a guide
- * for the search list; the server checks the whole plan's money.
+ * The most a replacement for slot can cost when the plan sells several players: the money is
+ * pooled, as on FPL. It is the bank plus what every sale in the plan brings in, less what the
+ * players already chosen for the other sales cost. So two sales worth £11.9m together can buy
+ * two £6.0m players, or one £7.0m and one £4.9m. Returns null when a price is unknown. It is a
+ * guide for the search list; the server checks the whole plan's money.
  */
-export function maxReplacementPrice(sellPrice: string | undefined, bank: string): number | null {
-  const sell = parsePrice(sellPrice);
-  const cash = parsePrice(bank);
-  if (sell === null || cash === null) return null;
-  return Math.round((sell + cash) * 10) / 10;
+export function pooledMaxPrice(
+  moves: DraftMove[],
+  slot: number,
+  sellPrice: (id: number) => string | undefined,
+  price: (id: number) => string | undefined,
+  bank: string,
+): number | null {
+  let total = parsePrice(bank);
+  if (total === null) return null;
+  for (const m of moves) {
+    const sale = parsePrice(sellPrice(m.out));
+    if (sale === null) return null;
+    total += sale;
+    if (m.out !== slot && m.in !== null) {
+      const cost = parsePrice(price(m.in));
+      if (cost === null) return null;
+      total -= cost;
+    }
+  }
+  return Math.round(total * 10) / 10;
 }
