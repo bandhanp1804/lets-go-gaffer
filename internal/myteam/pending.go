@@ -16,18 +16,28 @@ import (
 // transfers so the tools can work from the squad they actually have.
 
 // SwapSpec is one pending transfer as typed: the names of the player sold and the
-// player bought.
+// player bought, and optionally what was paid for him.
 type SwapSpec struct {
 	Out, In string
+	Paid    int // tenths of £m paid for the player bought; 0 means his price now
 }
 
 // Change is a resolved transfer.
 type Change struct {
 	Out, In fpl.Player
+	Paid    int // tenths of £m paid for In; 0 means In.NowCost
 }
 
-// ParseSwaps reads transfers written as "Out>In". Each value may hold several,
-// separated by commas.
+// cost is what the player bought cost: the price paid when known, else his price now.
+func (c Change) cost() int {
+	if c.Paid > 0 {
+		return c.Paid
+	}
+	return c.In.NowCost
+}
+
+// ParseSwaps reads transfers written as "Out>In", or "Out>In@85" with the price paid
+// for In in tenths of £m. Each value may hold several, separated by commas.
 func ParseSwaps(values []string) ([]SwapSpec, error) {
 	var out []SwapSpec
 	for _, v := range values {
@@ -38,10 +48,18 @@ func ParseSwaps(values []string) ([]SwapSpec, error) {
 			}
 			sold, bought, ok := strings.Cut(part, ">")
 			sold, bought = strings.TrimSpace(sold), strings.TrimSpace(bought)
+			paid := 0
+			if name, price, hasPrice := strings.Cut(bought, "@"); hasPrice {
+				n, err := strconv.Atoi(strings.TrimSpace(price))
+				if err != nil || n < 1 {
+					return nil, fmt.Errorf("swap %q: the price after @ must be in tenths of £m, for example 85 for £8.5m", strings.TrimSpace(v))
+				}
+				bought, paid = strings.TrimSpace(name), n
+			}
 			if !ok || sold == "" || bought == "" {
 				return nil, fmt.Errorf("swap %q must look like Out>In, for example Havertz>Calvert-Lewin", strings.TrimSpace(v))
 			}
-			out = append(out, SwapSpec{Out: sold, In: bought})
+			out = append(out, SwapSpec{Out: sold, In: bought, Paid: paid})
 		}
 	}
 	return out, nil
@@ -85,7 +103,7 @@ func ResolveSwaps(squad, market []fpl.Player, specs []SwapSpec) ([]Change, error
 			return nil, fmt.Errorf("%s is bought twice", bought.WebName)
 		}
 		soldIDs[sold.ID], boughtIDs[bought.ID] = true, true
-		out = append(out, Change{Out: sold, In: bought})
+		out = append(out, Change{Out: sold, In: bought, Paid: s.Paid})
 	}
 	return out, nil
 }
@@ -178,10 +196,11 @@ func Apply(t Team, changes []Change) (Team, error) {
 }
 
 // ApplyFinances returns the finances after the changes: the bank gains what the
-// players sold fetch and pays for those bought, and a player bought today sells
-// for what he cost. Each change uses up a free transfer; beyond the free ones,
-// each costs transfers.HitCost points, which is recorded as already incurred. The
-// finances given are not modified.
+// players sold fetch and pays for those bought, at the price paid when the change
+// carries one, and a player bought sells for his purchase price plus half of any
+// rise since (FPL's rule, SellPrice). Each change uses up a free transfer; beyond
+// the free ones, each costs transfers.HitCost points, which is recorded as already
+// incurred. The finances given are not modified.
 func ApplyFinances(f Finances, changes []Change) Finances {
 	next := f
 	next.Buy = make(map[int]int, len(f.Buy)+len(changes))
@@ -194,15 +213,15 @@ func ApplyFinances(f Finances, changes []Change) Finances {
 	}
 
 	for _, c := range changes {
-		sale, ok := f.Sell[c.Out.ID]
+		sale, ok := next.Sell[c.Out.ID] // a player bought earlier in the same changes sells at his new price
 		if !ok {
 			sale = c.Out.NowCost
 		}
-		next.Bank += sale - c.In.NowCost
+		next.Bank += sale - c.cost()
 		delete(next.Buy, c.Out.ID)
 		delete(next.Sell, c.Out.ID)
-		next.Buy[c.In.ID] = c.In.NowCost
-		next.Sell[c.In.ID] = c.In.NowCost
+		next.Buy[c.In.ID] = c.cost()
+		next.Sell[c.In.ID] = SellPrice(c.cost(), c.In.NowCost)
 	}
 
 	free := f.Free.Next

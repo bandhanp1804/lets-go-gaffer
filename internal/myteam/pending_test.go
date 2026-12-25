@@ -54,6 +54,11 @@ func TestParseSwaps(t *testing.T) {
 		{"nothing before the arrow", []string{">Vuskovic"}, nil, "Out>In"},
 		{"nothing after the arrow", []string{"Cash>"}, nil, "Out>In"},
 		{"empty", []string{"  "}, nil, "Out>In"},
+		{"with the price paid", []string{"101>201@85"}, []myteam.SwapSpec{{Out: "101", In: "201", Paid: 85}}, ""},
+		{"a price on one of several", []string{"A>B@60, C>D"}, []myteam.SwapSpec{{Out: "A", In: "B", Paid: 60}, {Out: "C", In: "D"}}, ""},
+		{"a price that is not a number", []string{"A>B@x"}, nil, "tenths of £m"},
+		{"a price of zero", []string{"A>B@0"}, nil, "tenths of £m"},
+		{"a price with nothing bought", []string{"A>@85"}, nil, "Out>In"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,5 +260,31 @@ func TestDescribeChanges(t *testing.T) {
 	}
 	if myteam.DescribeChanges(nil) != "" {
 		t.Error("no changes should describe as nothing")
+	}
+}
+
+// The price paid, when an entered transfer carries one, is what the bank pays and what the
+// player then sells for (his purchase price plus half of any rise since), not his price today.
+func TestApplyFinances_UsesThePricePaidWhenKnown(t *testing.T) {
+	tests := []struct {
+		name              string
+		spec              myteam.SwapSpec
+		wantBank, wantBuy int
+		wantSell          int
+	}{
+		{"no price: today's", myteam.SwapSpec{Out: "PD", In: "Yan"}, 5 + 68 - 55, 55, 55},
+		{"bought cheaper, risen since: half the rise", myteam.SwapSpec{Out: "PD", In: "Yan", Paid: 51}, 5 + 68 - 51, 51, 53},
+		{"bought dearer, fallen since: today's price", myteam.SwapSpec{Out: "PD", In: "Yan", Paid: 58}, 5 + 68 - 58, 58, 55},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			team, fin, market := pendingFixture(t)
+
+			got := myteam.ApplyFinances(fin, swap(t, team, market, tc.spec))
+
+			if got.Bank != tc.wantBank || got.Buy[202] != tc.wantBuy || got.Sell[202] != tc.wantSell {
+				t.Errorf("bank %d buy %d sell %d; want %d %d %d", got.Bank, got.Buy[202], got.Sell[202], tc.wantBank, tc.wantBuy, tc.wantSell)
+			}
+		})
 	}
 }
